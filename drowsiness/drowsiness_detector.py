@@ -9,14 +9,14 @@ import threading
 import platform
 import winsound
 
-# Suppress warnings
+
 warnings.filterwarnings("ignore")
 
 class DrowsinessDetector:
     def __init__(self):
-        # --- Thresholds ---
-        self.EYE_AR_THRESH = 0.25      # Eye Aspect Ratio threshold
-        self.MOUTH_AR_THRESH = 0.6     # Mouth Aspect Ratio threshold
+       
+        self.EYE_AR_THRESH = 0.25     
+        self.MOUTH_AR_THRESH = 0.6     
         self.HEAD_TILT_THRESH = 15     # Degrees for head tilt detection (e.g., 15 degrees)
         self.DROWSY_FRAMES_THRESHOLD = 5 # Frames for eye/mouth drowsiness
         self.HEAD_INVISIBLE_TIME_LIMIT = 5 # Seconds for head invisibility alert
@@ -57,11 +57,7 @@ class DrowsinessDetector:
         Calculates a simplified head tilt (roll angle) using eye and nose landmarks.
         Tilt is the rotation around the Z-axis (ear-to-ear).
         """
-        # Landmark indices (using dlib 68-point model implicit in face_recognition):
-        # Left Eye Corner: 36, Right Eye Corner: 45
-        # Nose Tip: 30
-        
-        # Use the corners of the eyes
+      
         left_eye_corner = landmarks['left_eye'][0]
         right_eye_corner = landmarks['right_eye'][3]
         
