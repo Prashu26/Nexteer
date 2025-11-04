@@ -14,53 +14,79 @@ warnings.filterwarnings("ignore")
 
 class DrowsinessDetector:
     def __init__(self):
-        # Initialize thresholds
-        self.EYE_AR_THRESH = 0.25  # Eye Aspect Ratio threshold
-        self.MOUTH_AR_THRESH = 0.6  # Mouth Aspect Ratio threshold
-        self.DROWSY_FRAMES_THRESHOLD = 5  # Number of consecutive frames to trigger alert
+        # --- Thresholds ---
+        self.EYE_AR_THRESH = 0.25      # Eye Aspect Ratio threshold
+        self.MOUTH_AR_THRESH = 0.6     # Mouth Aspect Ratio threshold
+        self.HEAD_TILT_THRESH = 15     # Degrees for head tilt detection (e.g., 15 degrees)
+        self.DROWSY_FRAMES_THRESHOLD = 5 # Frames for eye/mouth drowsiness
+        self.HEAD_INVISIBLE_TIME_LIMIT = 5 # Seconds for head invisibility alert
         
-        # Initialize counters and flags
-        self.eye_closed_frames = 0
-        self.mouth_open_frames = 0
+        # --- Counters and Flags ---
         self.drowsy_score = 0
         self.alarm_on = False
-        
-        # Load alarm sound (using a simple beep as fallback)
-        self.alarm_sound = "alarm.wav"
-        if not os.path.exists(self.alarm_sound):
-            # Create a simple beep sound if alarm.wav doesn't exist
-            import winsound
-            duration = 1000  # milliseconds
-            freq = 1000  # Hz
-            winsound.Beep(freq, duration)
+        self.head_invisible_timer = time.time() # Timer for head invisibility
+
+        # --- Alarm Initialization (Windows-specific) ---
+        if platform.system() == "Windows":
+            self.alarm_sound = "alarm.wav"
+            if not os.path.exists(self.alarm_sound):
+                # Simple beep as fallback
+                try:
+                    winsound.Beep(1000, 100)
+                except:
+                    pass
     
+    # --- Aspect Ratio Functions (Unchanged) ---
     def eye_aspect_ratio(self, eye_points):
-        # Calculate vertical distances
         A = distance.euclidean(eye_points[1], eye_points[5])
         B = distance.euclidean(eye_points[2], eye_points[4])
-        # Calculate horizontal distance
         C = distance.euclidean(eye_points[0], eye_points[3])
-        # Calculate EAR
         ear = (A + B) / (2.0 * C)
         return ear
     
     def mouth_aspect_ratio(self, mouth_points):
-        # Calculate vertical distances
         A = distance.euclidean(mouth_points[2], mouth_points[10])
         B = distance.euclidean(mouth_points[4], mouth_points[8])
-        # Calculate horizontal distance
         C = distance.euclidean(mouth_points[0], mouth_points[6])
-        # Calculate MAR
         mar = (A + B) / (2.0 * C)
         return mar
-    
+
+    # --- New: Head Tilt Calculation (Simplified Pitch/Roll) ---
+    def calculate_head_tilt(self, landmarks):
+        """
+        Calculates a simplified head tilt (roll angle) using eye and nose landmarks.
+        Tilt is the rotation around the Z-axis (ear-to-ear).
+        """
+        # Landmark indices (using dlib 68-point model implicit in face_recognition):
+        # Left Eye Corner: 36, Right Eye Corner: 45
+        # Nose Tip: 30
+        
+        # Use the corners of the eyes
+        left_eye_corner = landmarks['left_eye'][0]
+        right_eye_corner = landmarks['right_eye'][3]
+        
+        # Calculate the angle of the line connecting the eye corners
+        delta_x = right_eye_corner[0] - left_eye_corner[0]
+        delta_y = right_eye_corner[1] - left_eye_corner[1]
+        
+        # Calculate roll angle in degrees
+        angle = np.degrees(np.arctan2(delta_y, delta_x))
+        
+        return angle
+
+    # --- New: Alarm Function (Platform-Agnostic with Winsound fallback) ---
     def play_alarm(self):
-        """Play alarm sound in a separate thread"""
-        try:
-            # Play a beep sound (1000 Hz for 1 second)
-            winsound.Beep(1000, 1000)
-        except Exception as e:
-            print(f"Error playing alarm: {e}")
+        """Play alarm sound in a separate thread using winsound on Windows."""
+        if platform.system() == "Windows":
+            try:
+                # Play a more noticeable sound: 1000 Hz for 500ms, repeated
+                for _ in range(2):
+                    winsound.Beep(1000, 500)
+                    time.sleep(0.1)
+            except Exception as e:
+                # Fails if sound is not available
+                print(f"Error playing alarm: {e}")
+        # Add logic for other OS here (e.g., use 'aplay' on Linux or 'os.system' for sound files)
     
     def process_frame(self, frame):
         # Convert BGR to RGB (dlib uses RGB)
@@ -70,36 +96,38 @@ class DrowsinessDetector:
         face_landmarks_list = face_recognition.face_landmarks(rgb_frame)
         
         # Reset flags for each frame
+        is_face_visible = False
         eye_closed = False
         mouth_open = False
+        head_tilted = False
+        tilt_angle = 0
         
         for face_landmarks in face_landmarks_list:
-            # Extract eye and mouth landmarks
+            is_face_visible = True
+            
+            # --- Eye/Mouth Check ---
             left_eye = face_landmarks['left_eye']
             right_eye = face_landmarks['right_eye']
             mouth = face_landmarks['bottom_lip']
             
-            # Calculate eye aspect ratio for both eyes
-            left_ear = self.eye_aspect_ratio(left_eye)
-            right_ear = self.eye_aspect_ratio(right_eye)
-            avg_ear = (left_ear + right_ear) / 2.0
-            
-            # Calculate mouth aspect ratio
+            avg_ear = (self.eye_aspect_ratio(left_eye) + self.eye_aspect_ratio(right_eye)) / 2.0
             mar = self.mouth_aspect_ratio(mouth)
             
-            # Check for eye closure
             if avg_ear < self.EYE_AR_THRESH:
                 eye_closed = True
-            
-            # Check for yawning
             if mar > self.MOUTH_AR_THRESH:
                 mouth_open = True
+                
+            # --- Head Tilt Check ---
+            tilt_angle = self.calculate_head_tilt(face_landmarks)
+            if abs(tilt_angle) > self.HEAD_TILT_THRESH:
+                head_tilted = True
             
             # Draw landmarks for visualization
             for point in left_eye + right_eye + mouth:
                 cv2.circle(frame, point, 1, (0, 255, 0), -1)
         
-        return eye_closed, mouth_open, frame
+        return is_face_visible, eye_closed, mouth_open, head_tilted, tilt_angle, frame
     
     def run(self):
         # Initialize video capture (0 for default webcam)
@@ -115,42 +143,63 @@ class DrowsinessDetector:
                 print("Failed to grab frame")
                 break
                 
-            # Flip the frame horizontally for a mirror effect
-            frame = cv2.flip(frame, 1)
+            frame = cv2.flip(frame, 1) # Flip horizontally for mirror effect
             
             # Process the frame
-            eye_closed, mouth_open, processed_frame = self.process_frame(frame)
+            is_face_visible, eye_closed, mouth_open, head_tilted, tilt_angle, processed_frame = self.process_frame(frame)
             
-            # Update drowsiness score
-            if eye_closed or mouth_open:
+            is_drowsy_event = False
+            
+            # 1. --- Eye/Mouth/Tilt Score Update ---
+            if eye_closed or mouth_open or head_tilted:
                 self.drowsy_score += 1
-            else:
+                self.head_invisible_timer = time.time() # Reset invisibility timer if face is detected
+            elif is_face_visible:
+                # Only decrement if the face is visible and the driver is alert
                 self.drowsy_score = max(0, self.drowsy_score - 1)
+                self.head_invisible_timer = time.time() # Reset invisibility timer
             
-            # Check if drowsy
-            is_drowsy = self.drowsy_score >= self.DROWSY_FRAMES_THRESHOLD
+            is_drowsy_score_trigger = self.drowsy_score >= self.DROWSY_FRAMES_THRESHOLD
             
-            # Display status
+            # 2. --- Head Invisibility Check ---
+            time_invisible = time.time() - self.head_invisible_timer
+            is_invisible_trigger = False
+            if not is_face_visible and time_invisible >= self.HEAD_INVISIBLE_TIME_LIMIT:
+                is_invisible_trigger = True
+                self.drowsy_score = self.DROWSY_FRAMES_THRESHOLD # Max out score to ensure alert
+            
+            # 3. --- Final Drowsy Status ---
+            is_drowsy_event = is_drowsy_score_trigger or is_invisible_trigger
+            
+            # Display Status and Score
             status = "NORMAL"
-            color = (0, 255, 0)  # Green
+            color = (0, 255, 0) # Green
             
-            if is_drowsy:
+            if is_drowsy_event:
                 status = "DROWSY!"
-                color = (0, 0, 255)  # Red
+                color = (0, 0, 255) # Red
                 
-                # Trigger alarm if not already on
                 if not self.alarm_on:
                     self.alarm_on = True
-                    # Start alarm in a separate thread
                     threading.Thread(target=self.play_alarm, daemon=True).start()
             else:
                 self.alarm_on = False
-            
-            # Display status on frame
+
+            # --- Display Text on Frame ---
             cv2.putText(processed_frame, f"Status: {status}", (10, 30),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
             cv2.putText(processed_frame, f"Score: {self.drowsy_score}", (10, 70),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+            cv2.putText(processed_frame, f"Tilt: {tilt_angle:.1f} deg", (10, 110),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2)
+            
+            # Head Invisibility Alert
+            if is_invisible_trigger:
+                cv2.putText(processed_frame, "HEAD ABSENT! 🚨", (250, 250),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 3)
+            elif not is_face_visible:
+                 cv2.putText(processed_frame, f"Absent Timer: {time_invisible:.1f}s", (10, 150),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 165, 255), 2)
             
             # Display the resulting frame
             cv2.imshow('Drowsiness Detection', processed_frame)
